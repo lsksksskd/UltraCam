@@ -65,6 +65,7 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         {0.33f,0.56f,0.11f,0,0,  0.33f,0.56f,0.11f,0,0,  0.33f,0.56f,0.11f,0,0,  0,0,0,1,0},
         {0.9f,0.15f,0,0,18,  0.05f,0.88f,0.05f,0,10,  0,0.1f,0.72f,0,14,  0,0,0,1,0}};
     private int filter, delay;
+    private int noiseMode = CaptureRequest.NOISE_REDUCTION_MODE_FAST;
     private Shutter shutter;
     private FocusRing ring;
     private View flash;
@@ -395,6 +396,16 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
             StreamConfigurationMap map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
             active = c.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
             photoSize = new Size(640, 480);
+            // el menor suavizado que permita la cámara: MINIMAL, si no OFF
+            int[] modes = c.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES);
+            if (modes != null) {
+                List<Integer> available = new ArrayList<>();
+                for (int n : modes) available.add(n);
+                if (available.contains(CaptureRequest.NOISE_REDUCTION_MODE_MINIMAL))
+                    noiseMode = CaptureRequest.NOISE_REDUCTION_MODE_MINIMAL;
+                else if (available.contains(CaptureRequest.NOISE_REDUCTION_MODE_OFF))
+                    noiseMode = CaptureRequest.NOISE_REDUCTION_MODE_OFF;
+            }
             // la foto más grande en 4:3 (encuadre completo del sensor)
             List<Size> sizes = new ArrayList<>(Arrays.asList(map.getOutputSizes(ImageFormat.JPEG)));
             Size[] extra = map.getHighResolutionOutputSizes(ImageFormat.JPEG);
@@ -497,7 +508,7 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
             r.addTarget(reader.getSurface());
             // AF en AUTO: conserva el enfoque fijado
             r.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO);
-            r.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY);
+            r.set(CaptureRequest.NOISE_REDUCTION_MODE, noiseMode);
             r.set(CaptureRequest.JPEG_QUALITY, (byte) 100);
             r.set(CaptureRequest.JPEG_ORIENTATION, 0);
             r.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_HIGH_QUALITY);
