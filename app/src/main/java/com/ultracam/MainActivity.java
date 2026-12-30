@@ -65,7 +65,9 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         {0.33f,0.56f,0.11f,0,0,  0.33f,0.56f,0.11f,0,0,  0.33f,0.56f,0.11f,0,0,  0,0,0,1,0},
         {0.9f,0.15f,0,0,18,  0.05f,0.88f,0.05f,0,10,  0,0.1f,0.72f,0,14,  0,0,0,1,0}};
     private int filter, delay;
-    private boolean useAI;
+    private boolean enhance = true;
+    private float strength = 0.6f;
+    private FrameLayout holder;
     private int noiseMode = CaptureRequest.NOISE_REDUCTION_MODE_FAST;
     private Shutter shutter;
     private FocusRing ring;
@@ -85,7 +87,11 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         FrameLayout root = new FrameLayout(this);
         view = new TextureView(this);
         view.setSurfaceTextureListener(this);
-        root.addView(view, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+        // la mejora en vivo se aplica al contenedor de la vista previa
+        holder = new FrameLayout(this);
+        holder.addView(view, new FrameLayout.LayoutParams(-1, -1));
+        holder.addOnLayoutChangeListener((v, a1, b1, c1, d1, e1, f1, g1, h1) -> v.post(this::updateLive));
+        root.addView(holder, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
         ring = new FocusRing();
         root.addView(ring, new FrameLayout.LayoutParams(-1, -1));
         flash = new View(this);
@@ -97,16 +103,36 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         FrameLayout.LayoutParams top = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         top.topMargin = dp(36);
         root.addView(status, top);
-        TextView ai = pill("🤖 IA 4K: No", 0x99000000);
-        ai.setOnClickListener(v -> {
-            useAI = !useAI;
-            AI.cancel = !useAI;
-            ai.setText(useAI ? "🤖 IA 4K: Sí" : "🤖 IA 4K: No");
-            ai.setBackground(round(useAI ? 0xff8a2bff : 0x99000000, dp(30)));
+        LinearLayout tools = new LinearLayout(this);
+        tools.setOrientation(LinearLayout.VERTICAL);
+        tools.setGravity(Gravity.CENTER_HORIZONTAL);
+        TextView live = pill("✨ Mejora: Sí", 0xff8a2bff);
+        SeekBar bar0 = new SeekBar(this);
+        bar0.setMax(100);
+        bar0.setProgress(60);
+        bar0.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar sb, int value, boolean user) {
+                strength = value / 100f;
+                updateLive();
+            }
+            @Override
+            public void onStartTrackingTouch(SeekBar sb) { }
+            @Override
+            public void onStopTrackingTouch(SeekBar sb) { }
         });
+        live.setOnClickListener(v -> {
+            enhance = !enhance;
+            live.setText(enhance ? "✨ Mejora: Sí" : "✨ Mejora: No");
+            live.setBackground(round(enhance ? 0xff8a2bff : 0x99000000, dp(30)));
+            bar0.setVisibility(enhance ? View.VISIBLE : View.INVISIBLE);
+            updateLive();
+        });
+        tools.addView(live);
+        tools.addView(bar0, new LinearLayout.LayoutParams(dp(220), -2));
         FrameLayout.LayoutParams alp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         alp.topMargin = dp(84);
-        root.addView(ai, alp);
+        root.addView(tools, alp);
         countdown = new TextView(this);
         countdown.setTextColor(Color.WHITE);
         countdown.setTextSize(120);
@@ -171,6 +197,7 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
             videoMode = !videoMode;
             mode.setText(videoMode ? "📷" : "🎬");
             shutter.invalidate();
+            updateLive();
             closeCamera();
             openCamera();
         });
@@ -186,7 +213,7 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         });
         view.setOnTouchListener((v, e) -> {
             if (e.getAction() == MotionEvent.ACTION_DOWN && !busy && !videoMode) {
-                ring.show(e.getX() + v.getLeft(), e.getY() + v.getTop());
+                ring.show(e.getX() + holder.getLeft(), e.getY() + holder.getTop());
                 focus(e.getX() / v.getWidth(), e.getY() / v.getHeight(), null);
             }
             return true;
@@ -223,6 +250,14 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         FrameLayout f = new FrameLayout(this);
         f.addView(child, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
         return f;
+    }
+
+    private void updateLive() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            Live.apply(holder, holder.getWidth(), holder.getHeight(), enhance && !videoMode ? strength : 0);
+        } else if (enhance) {
+            say("La vista en vivo necesita Android 13; la mejora sí se aplica a la foto");
+        }
     }
 
     private void setFilter(int n) {
@@ -430,7 +465,7 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
             int pw = videoMode ? 1920 : 1440, ph = 1080;
             view.getSurfaceTexture().setDefaultBufferSize(pw, ph);
             int screen = getResources().getDisplayMetrics().widthPixels;
-            view.setLayoutParams(new FrameLayout.LayoutParams(screen, screen * pw / ph, Gravity.CENTER));
+            holder.setLayoutParams(new FrameLayout.LayoutParams(screen, screen * pw / ph, Gravity.CENTER));
             previewSurface = new Surface(view.getSurfaceTexture());
             manager.openCamera(cameraId, new CameraDevice.StateCallback() {
                 @Override
@@ -564,7 +599,10 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
             long t = System.currentTimeMillis();
             int orientation = sensorOrientation == 270 ? 8 : 6;
             float[] m = FILTERS[filter];
-            Bitmap bmp = BitmapFactory.decodeByteArray(best, 0, best.length);
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inMutable = true;
+            Bitmap bmp = BitmapFactory.decodeByteArray(best, 0, best.length, opts);
+            float amount = enhance ? strength : 0;
             if (m != null) {
                 Bitmap colored = Bitmap.createBitmap(bmp.getWidth(), bmp.getHeight(), Bitmap.Config.ARGB_8888);
                 Paint paint = new Paint();
@@ -574,10 +612,32 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
                 bmp = colored;
             }
 
-            // sin filtro se guarda tal cual la entrega la cámara, sin recomprimir
+            if (amount > 0) {
+                say("✨ Aplicando la mejora…");
+                Bitmap target = bmp;
+                int width = bmp.getWidth();
+                Enhancer.apply(new Enhancer.Image() {
+                    @Override
+                    public void get(int y, int[] row) { target.getPixels(row, 0, width, 0, y, width, 1); }
+                    @Override
+                    public void set(int y, int[] row) { target.setPixels(row, 0, width, 0, y, width, 1); }
+                }, width, bmp.getHeight(), amount);
+                // copia sin retocar, para comparar
+                Uri raw = newFile(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "ULTRA_" + t + "_original.jpg", "image/jpeg", "Pictures");
+                try (OutputStream os = getContentResolver().openOutputStream(raw)) {
+                    os.write(best);
+                }
+                try (ParcelFileDescriptor fd = getContentResolver().openFileDescriptor(raw, "rw")) {
+                    ExifInterface exif = new ExifInterface(fd.getFileDescriptor());
+                    exif.setAttribute(ExifInterface.TAG_ORIENTATION, String.valueOf(orientation));
+                    exif.saveAttributes();
+                }
+            }
+
+            // sin filtro ni mejora se guarda tal cual la entrega la cámara
             Uri jpg = newFile(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "ULTRA_" + t + ".jpg", "image/jpeg", "Pictures");
             try (OutputStream os = getContentResolver().openOutputStream(jpg)) {
-                if (m == null) os.write(best);
+                if (m == null && amount == 0) os.write(best);
                 else bmp.compress(Bitmap.CompressFormat.JPEG, 98, os);
             }
             best = null;
@@ -597,32 +657,6 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
             }
             lastPhoto = jpg;
             String message = "🎉 ¡Lista! Toca 🖼️ para verla";
-            if (useAI) {
-                AI.cancel = false;
-                try {
-                    Bitmap polished = AI.enhance(this, source,
-                            p -> say("🤖 IA puliendo " + p + "% · no cierres la app"));
-                    if (polished == null) {
-                        message = "IA cancelada. La foto normal quedó guardada";
-                    } else {
-                        Uri out = newFile(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                                "ULTRA_" + t + "_IA.jpg", "image/jpeg", "Pictures");
-                        try (OutputStream os = getContentResolver().openOutputStream(out)) {
-                            polished.compress(Bitmap.CompressFormat.JPEG, 98, os);
-                        }
-                        polished.recycle();
-                        try (ParcelFileDescriptor fd = getContentResolver().openFileDescriptor(out, "rw")) {
-                            ExifInterface exif = new ExifInterface(fd.getFileDescriptor());
-                            exif.setAttribute(ExifInterface.TAG_ORIENTATION, String.valueOf(orientation));
-                            exif.saveAttributes();
-                        }
-                        lastPhoto = out;
-                        message = "🤖 ¡Lista con IA! Toca 🖼️";
-                    }
-                } catch (Throwable e) {
-                    message = "La IA falló (" + e.getClass().getSimpleName() + "). La foto normal quedó guardada";
-                }
-            }
             source.recycle();
             finishPhoto(message);
         } catch (Throwable e) {
