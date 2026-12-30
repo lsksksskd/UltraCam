@@ -33,7 +33,7 @@ import java.util.Arrays;
 import java.util.List;
 
 public class MainActivity extends Activity implements TextureView.SurfaceTextureListener {
-    private static final int FRAMES = 8;
+    private static final int FRAMES = 3;
 
     private TextureView view;
     private TextView status;
@@ -52,7 +52,8 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
     private Uri videoUri;
     private ParcelFileDescriptor videoFile;
     private boolean videoMode, recording, busy;
-    private Processor processor;
+    private boolean capturing;
+    private byte[] best;
     private int received;
 
     private static final String[] NAMES = {"✨ Natural", "🌈 Vivo", "🔥 Cálido", "❄️ Frío", "🖤 B y N", "📼 Retro"};
@@ -347,7 +348,7 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         if (counting != null) {
             ui.removeCallbacks(counting);
             counting = null;
-            if (processor == null) {
+            if (!capturing) {
                 busy = false;
                 shutter.setEnabled(true);
                 countdown.setText("");
@@ -394,8 +395,15 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
             StreamConfigurationMap map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
             active = c.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
             photoSize = new Size(640, 480);
-            for (Size s : map.getOutputSizes(ImageFormat.YUV_420_888)) {
-                if ((long) s.getWidth() * s.getHeight() > (long) photoSize.getWidth() * photoSize.getHeight()) photoSize = s;
+            // la foto más grande en 4:3 (encuadre completo del sensor)
+            List<Size> sizes = new ArrayList<>(Arrays.asList(map.getOutputSizes(ImageFormat.JPEG)));
+            Size[] extra = map.getHighResolutionOutputSizes(ImageFormat.JPEG);
+            if (extra != null) sizes.addAll(Arrays.asList(extra));
+            long bestScore = 0;
+            for (Size s : sizes) {
+                long score = (long) s.getWidth() * s.getHeight();
+                if (s.getWidth() * 3 == s.getHeight() * 4) score += 1L << 40;
+                if (score > bestScore) { bestScore = score; photoSize = s; }
             }
             int pw = videoMode ? 1920 : 1440, ph = 1080;
             view.getSurfaceTexture().setDefaultBufferSize(pw, ph);
@@ -425,7 +433,7 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         if (!videoMode) {
             if (reader != null) reader.close();
             reader = ImageReader.newInstance(photoSize.getWidth(), photoSize.getHeight(),
-                    ImageFormat.YUV_420_888, FRAMES + 1);
+                    ImageFormat.JPEG, FRAMES + 1);
             reader.setOnImageAvailableListener(this::onFrame, bg);
             outputs.add(reader.getSurface());
         }
@@ -483,13 +491,15 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         }
         say("✋ No muevas el celular…");
         try {
-            processor = new Processor(photoSize.getWidth(), photoSize.getHeight());
-            processor.filter = FILTERS[filter];
+            capturing = true;
+            best = null;
             CaptureRequest.Builder r = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
             r.addTarget(reader.getSurface());
             // AF en AUTO: conserva el enfoque fijado
             r.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO);
-            r.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_FAST);
+            r.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY);
+            r.set(CaptureRequest.JPEG_QUALITY, (byte) 100);
+            r.set(CaptureRequest.JPEG_ORIENTATION, 0);
             r.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_HIGH_QUALITY);
             List<CaptureRequest> shots = new ArrayList<>();
             for (int i = 0; i < FRAMES; i++) shots.add(r.build());
@@ -502,31 +512,20 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         }
     }
 
+    /** Se toman 3 fotos y se guarda la de más detalle (el JPEG más grande). */
     private void onFrame(ImageReader source) {
         try (Image image = source.acquireNextImage()) {
-            if (image == null || !busy || processor == null) return;
-            int w = image.getWidth(), h = image.getHeight();
-            Image.Plane[] p = image.getPlanes();
-            processor.add(plane(p[0], w, h), plane(p[1], w / 2, h / 2), plane(p[2], w / 2, h / 2));
+            if (image == null || !busy || !capturing) return;
+            ByteBuffer buffer = image.getPlanes()[0].getBuffer();
+            byte[] data = new byte[buffer.remaining()];
+            buffer.get(data);
+            if (best == null || data.length > best.length) best = data;
             received++;
-            say("Capturando " + received + "/" + FRAMES);
         } catch (Throwable e) {
             finishPhoto("Error: " + e);
             return;
         }
         if (received == FRAMES) save();
-    }
-
-    private static byte[] plane(Image.Plane p, int w, int h) {
-        ByteBuffer b = p.getBuffer();
-        byte[] out = new byte[w * h];
-        byte[] row = new byte[(w - 1) * p.getPixelStride() + 1];
-        for (int y = 0; y < h; y++) {
-            b.position(y * p.getRowStride());
-            b.get(row, 0, row.length);
-            for (int x = 0; x < w; x++) out[y * w + x] = row[x * p.getPixelStride()];
-        }
-        return out;
     }
 
     private Uri newFile(Uri collection, String name, String mime, String folder) {
@@ -539,34 +538,42 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
 
     private void save() {
         try {
-            say("🪄 Haciendo magia… no cierres la app");
-            processor.merge();
+            say("💾 Guardando…");
             long t = System.currentTimeMillis();
             int orientation = sensorOrientation == 270 ? 8 : 6;
-            // unos 27 MP de salida: un TIFF de unos 160 MB
-            float scale = (float) Math.max(1, Math.sqrt(27e6 / ((double) processor.w * processor.h)));
+            float[] m = FILTERS[filter];
+            Bitmap bmp = BitmapFactory.decodeByteArray(best, 0, best.length);
+            if (m != null) {
+                Bitmap colored = Bitmap.createBitmap(bmp.getWidth(), bmp.getHeight(), Bitmap.Config.ARGB_8888);
+                Paint paint = new Paint();
+                paint.setColorFilter(new ColorMatrixColorFilter(m));
+                new Canvas(colored).drawBitmap(bmp, 0, 0, paint);
+                bmp.recycle();
+                bmp = colored;
+            }
 
+            // sin filtro se guarda tal cual la entrega la cámara, sin recomprimir
             Uri jpg = newFile(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "ULTRA_" + t + ".jpg", "image/jpeg", "Pictures");
-            Bitmap bmp = Bitmap.createBitmap(processor.w, processor.h, Bitmap.Config.ARGB_8888);
-            int[] row = new int[processor.w];
-            for (int y = 0; y < processor.h; y++) {
-                processor.argbRow(y, row);
-                bmp.setPixels(row, 0, processor.w, 0, y, processor.w, 1);
-            }
             try (OutputStream os = getContentResolver().openOutputStream(jpg)) {
-                bmp.compress(Bitmap.CompressFormat.JPEG, 97, os);
+                if (m == null) os.write(best);
+                else bmp.compress(Bitmap.CompressFormat.JPEG, 98, os);
             }
-            bmp.recycle();
+            best = null;
             try (ParcelFileDescriptor fd = getContentResolver().openFileDescriptor(jpg, "rw")) {
                 ExifInterface exif = new ExifInterface(fd.getFileDescriptor());
                 exif.setAttribute(ExifInterface.TAG_ORIENTATION, String.valueOf(orientation));
                 exif.saveAttributes();
             }
 
+            say("📦 Creando el TIFF gigante… no cierres la app");
+            Bitmap source = bmp;
+            int w = source.getWidth(), h = source.getHeight();
+            float scale = (float) Math.max(1, Math.sqrt(27e6 / ((double) w * h)));
             Uri tif = newFile(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "ULTRA_" + t + ".tif", "image/tiff", "Pictures");
             try (OutputStream os = new BufferedOutputStream(getContentResolver().openOutputStream(tif), 1 << 20)) {
-                processor.writeTiff(os, scale, orientation);
+                Processor.writeTiff(os, (y, row) -> source.getPixels(row, 0, w, 0, y, w, 1), w, h, scale, orientation);
             }
+            source.recycle();
             lastPhoto = jpg;
             finishPhoto("🎉 ¡Lista! Toca 🖼️ para verla");
         } catch (Throwable e) {
@@ -575,7 +582,8 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
     }
 
     private void finishPhoto(String message) {
-        processor = null;
+        capturing = false;
+        best = null;
         busy = false;
         say(message);
         runOnUiThread(() -> {
