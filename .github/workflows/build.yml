@@ -16,6 +16,14 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
+      - name: Preparar el modelo de IA
+        run: |
+          python -m pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -q onnx onnxruntime numpy
+          mkdir -p app/src/main/assets
+          curl -fsSL -o wdn.pth https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-wdn-x4v3.pth
+          curl -fsSL -o app/src/main/assets/LICENSE-Real-ESRGAN.txt https://raw.githubusercontent.com/xinntao/Real-ESRGAN/master/LICENSE
+          python tools/export.py wdn.pth app/src/main/assets/ia.onnx
       - name: Compilar
         run: gradle assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
