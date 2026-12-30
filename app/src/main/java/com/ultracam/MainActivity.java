@@ -7,6 +7,11 @@ import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.ImageFormat;
 import android.graphics.SurfaceTexture;
+import android.graphics.*;
+import android.graphics.drawable.GradientDrawable;
+import android.content.Intent;
+import android.hardware.camera2.params.MeteringRectangle;
+import android.media.MediaActionSound;
 import android.hardware.camera2.*;
 import android.hardware.camera2.params.StreamConfigurationMap;
 import android.media.ExifInterface;
@@ -32,7 +37,7 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
 
     private TextureView view;
     private TextView status;
-    private Button shoot, mode;
+    private Button mode;
     private HandlerThread thread;
     private Handler bg;
     private CameraManager manager;
@@ -50,6 +55,26 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
     private Processor processor;
     private int received;
 
+    private static final String[] NAMES = {"✨ Natural", "🌈 Vivo", "🔥 Cálido", "❄️ Frío", "🖤 B y N", "📼 Retro"};
+    private static final float[][] FILTERS = {
+        null,
+        {1.35f,-0.25f,-0.1f,0,0,  -0.12f,1.22f,-0.1f,0,0,  -0.12f,-0.25f,1.37f,0,0,  0,0,0,1,0},
+        {1.12f,0,0,0,10,  0,1.02f,0,0,3,  0,0,0.86f,0,0,  0,0,0,1,0},
+        {0.9f,0,0,0,0,  0,1.0f,0,0,2,  0,0,1.14f,0,8,  0,0,0,1,0},
+        {0.33f,0.56f,0.11f,0,0,  0.33f,0.56f,0.11f,0,0,  0.33f,0.56f,0.11f,0,0,  0,0,0,1,0},
+        {0.9f,0.15f,0,0,18,  0.05f,0.88f,0.05f,0,10,  0,0.1f,0.72f,0,14,  0,0,0,1,0}};
+    private int filter, delay;
+    private Shutter shutter;
+    private FocusRing ring;
+    private View flash;
+    private TextView thumb, timer, countdown;
+    private final List<TextView> chips = new ArrayList<>();
+    private Uri lastPhoto;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final MediaActionSound sound = new MediaActionSound();
+    private Rect active;
+    private Runnable afterFocus;
+
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -58,40 +83,253 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         view = new TextureView(this);
         view.setSurfaceTextureListener(this);
         root.addView(view, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
-        status = new TextView(this);
-        status.setTextColor(0xffffffff);
-        status.setShadowLayer(4, 0, 0, 0xff000000);
-        status.setPadding(40, 80, 40, 0);
-        root.addView(status);
+        ring = new FocusRing();
+        root.addView(ring, new FrameLayout.LayoutParams(-1, -1));
+        flash = new View(this);
+        flash.setBackgroundColor(Color.WHITE);
+        flash.setAlpha(0);
+        root.addView(flash, new FrameLayout.LayoutParams(-1, -1));
+
+        status = pill("", 0x99000000);
+        FrameLayout.LayoutParams top = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        top.topMargin = dp(36);
+        root.addView(status, top);
+        countdown = new TextView(this);
+        countdown.setTextColor(Color.WHITE);
+        countdown.setTextSize(120);
+        countdown.setShadowLayer(20, 0, 0, 0xffff2d95);
+        root.addView(countdown, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(0, dp(10), 0, dp(24));
+        panel.setBackground(new GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP,
+                new int[]{0xee1a0533, 0x00000000}));
+
+        HorizontalScrollView scroll = new HorizontalScrollView(this);
+        scroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout row = new LinearLayout(this);
+        for (int i = 0; i < NAMES.length; i++) {
+            final int n = i;
+            TextView chip = pill(NAMES[i], 0x66000000);
+            chip.setOnClickListener(v -> setFilter(n));
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-2, -2);
+            clp.setMargins(dp(5), 0, dp(5), 0);
+            row.addView(chip, clp);
+            chips.add(chip);
+        }
+        scroll.addView(row);
+        panel.addView(scroll);
+
         LinearLayout bar = new LinearLayout(this);
         bar.setGravity(Gravity.CENTER);
+        thumb = pill("🖼️", 0x66000000);
+        thumb.setTextSize(24);
+        timer = pill("⏱ No", 0x66000000);
+        shutter = new Shutter();
         mode = new Button(this);
-        mode.setText("Modo video");
-        shoot = new Button(this);
-        shoot.setText("FOTO ULTRA");
-        bar.addView(mode);
-        bar.addView(shoot);
-        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
-        lp.bottomMargin = 80;
-        root.addView(bar, lp);
+        mode.setText("🎬");
+        mode.setTextSize(22);
+        mode.setBackground(round(0x66000000, dp(30)));
+        bar.addView(cell(thumb), new LinearLayout.LayoutParams(0, -2, 1));
+        bar.addView(cell(timer), new LinearLayout.LayoutParams(0, -2, 1));
+        bar.addView(shutter, new LinearLayout.LayoutParams(dp(92), dp(92)));
+        bar.addView(cell(mode), new LinearLayout.LayoutParams(0, -2, 2));
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(-1, -2);
+        blp.topMargin = dp(14);
+        panel.addView(bar, blp);
+        root.addView(panel, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         setContentView(root);
+        setFilter(0);
 
-        shoot.setOnClickListener(v -> {
-            if (!videoMode) takePhoto();
-            else if (recording) stopVideo(true);
-            else startVideo();
+        shutter.setOnClickListener(v -> {
+            v.animate().scaleX(.85f).scaleY(.85f).setDuration(80)
+                    .withEndAction(() -> v.animate().scaleX(1).scaleY(1).setDuration(120));
+            if (videoMode) {
+                sound.play(recording ? MediaActionSound.STOP_VIDEO_RECORDING : MediaActionSound.START_VIDEO_RECORDING);
+                if (recording) stopVideo(true);
+                else startVideo();
+            } else if (!busy) {
+                count(delay);
+            }
         });
         mode.setOnClickListener(v -> {
             if (busy || recording) return;
             videoMode = !videoMode;
-            mode.setText(videoMode ? "Modo foto" : "Modo video");
-            shoot.setText(videoMode ? "GRABAR 4K" : "FOTO ULTRA");
+            mode.setText(videoMode ? "📷" : "🎬");
+            shutter.invalidate();
             closeCamera();
             openCamera();
+        });
+        timer.setOnClickListener(v -> {
+            delay = delay == 0 ? 3 : delay == 3 ? 10 : 0;
+            timer.setText(delay == 0 ? "⏱ No" : "⏱ " + delay + "s");
+        });
+        thumb.setOnClickListener(v -> {
+            if (lastPhoto == null) return;
+            Intent see = new Intent(Intent.ACTION_VIEW).setDataAndType(lastPhoto, "image/jpeg")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            try { startActivity(see); } catch (Exception e) { say("Abre la galería para verla"); }
+        });
+        view.setOnTouchListener((v, e) -> {
+            if (e.getAction() == MotionEvent.ACTION_DOWN && !busy && !videoMode) {
+                ring.show(e.getX() + v.getLeft(), e.getY() + v.getTop());
+                focus(e.getX() / v.getWidth(), e.getY() / v.getHeight(), null);
+            }
+            return true;
         });
         manager = (CameraManager) getSystemService(CAMERA_SERVICE);
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO}, 1);
+        }
+    }
+
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+
+    private GradientDrawable round(int color, float radius) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color);
+        g.setCornerRadius(radius);
+        return g;
+    }
+
+    private TextView pill(String text, int color) {
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextColor(Color.WHITE);
+        t.setTextSize(15);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(dp(14), dp(8), dp(14), dp(8));
+        t.setBackground(round(color, dp(30)));
+        return t;
+    }
+
+    private View cell(View child) {
+        FrameLayout f = new FrameLayout(this);
+        f.addView(child, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+        return f;
+    }
+
+    private void setFilter(int n) {
+        if (busy) return;
+        filter = n;
+        for (int i = 0; i < chips.size(); i++)
+            chips.get(i).setBackground(round(i == n ? 0xffff2d95 : 0x66000000, dp(30)));
+        Paint paint = new Paint();
+        if (FILTERS[n] != null) paint.setColorFilter(new ColorMatrixColorFilter(FILTERS[n]));
+        view.setLayerType(View.LAYER_TYPE_HARDWARE, paint);
+    }
+
+    private void count(int seconds) {
+        busy = true;
+        shutter.setEnabled(false);
+        if (seconds == 0) {
+            countdown.setText("");
+            busy = false;
+            takePhoto();
+            return;
+        }
+        countdown.setText(String.valueOf(seconds));
+        countdown.setScaleX(1.6f);
+        countdown.setScaleY(1.6f);
+        countdown.animate().scaleX(1).scaleY(1).setDuration(400);
+        ui.postDelayed(counting = () -> count(seconds - 1), 1000);
+    }
+
+    private Runnable counting;
+
+    /** Enfoca en el punto tocado (0..1 de la vista) y avisa cuando queda fijo. */
+    private void focus(float x, float y, Runnable done) {
+        if (session == null || camera == null) return;
+        try {
+            CaptureRequest.Builder r = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+            r.addTarget(previewSurface);
+            r.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO);
+            if (x >= 0 && active != null) {
+                int size = active.width() / 10;
+                int sx = (int) (y * active.width()) - size / 2;
+                int sy = (int) ((1 - x) * active.height()) - size / 2;
+                sx = Math.max(0, Math.min(active.width() - size, sx));
+                sy = Math.max(0, Math.min(active.height() - size, sy));
+                MeteringRectangle[] area = {new MeteringRectangle(sx, sy, size, size, 999)};
+                r.set(CaptureRequest.CONTROL_AF_REGIONS, area);
+                r.set(CaptureRequest.CONTROL_AE_REGIONS, area);
+            }
+            afterFocus = null;
+            session.stopRepeating();
+            r.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_CANCEL);
+            session.capture(r.build(), null, ui);
+            r.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE);
+            session.setRepeatingRequest(r.build(), new CameraCaptureSession.CaptureCallback() {
+                @Override
+                public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest q, TotalCaptureResult result) {
+                    Integer state = result.get(CaptureResult.CONTROL_AF_STATE);
+                    if (state != null && (state == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED
+                            || state == CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED)) runFocused();
+                }
+            }, ui);
+            afterFocus = done;
+            r.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START);
+            session.capture(r.build(), null, ui);
+            if (done != null) ui.postDelayed(this::runFocused, 1500);
+        } catch (Exception e) {
+            if (done != null) done.run();
+        }
+    }
+
+    private void runFocused() {
+        Runnable r = afterFocus;
+        afterFocus = null;
+        if (r != null) r.run();
+    }
+
+    private class Shutter extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        Shutter() { super(MainActivity.this); }
+
+        @Override
+        protected void onDraw(Canvas c) {
+            float m = getWidth() / 2f;
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(m * .13f);
+            paint.setShader(new SweepGradient(m, m, new int[]{0xffff2d95, 0xffffc400, 0xff00e5ff, 0xff8a2bff, 0xffff2d95}, null));
+            c.drawCircle(m, m, m * .88f, paint);
+            paint.setShader(null);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(videoMode ? 0xffff1744 : Color.WHITE);
+            paint.setAlpha(isEnabled() ? 255 : 90);
+            if (recording) c.drawRoundRect(m * .65f, m * .65f, m * 1.35f, m * 1.35f, m * .1f, m * .1f, paint);
+            else c.drawCircle(m, m, m * .68f, paint);
+        }
+    }
+
+    private class FocusRing extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private float x, y;
+
+        FocusRing() {
+            super(MainActivity.this);
+            setAlpha(0);
+        }
+
+        void show(float px, float py) {
+            x = px;
+            y = py;
+            animate().cancel();
+            setAlpha(1);
+            invalidate();
+            animate().alpha(0).setStartDelay(900).setDuration(300);
+        }
+
+        @Override
+        protected void onDraw(Canvas c) {
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(dp(3));
+            paint.setColor(0xffffc400);
+            c.drawCircle(x, y, dp(34), paint);
         }
     }
 
@@ -106,6 +344,16 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
 
     @Override
     protected void onPause() {
+        if (counting != null) {
+            ui.removeCallbacks(counting);
+            counting = null;
+            if (processor == null) {
+                busy = false;
+                shutter.setEnabled(true);
+                countdown.setText("");
+            }
+        }
+        afterFocus = null;
         if (recording) stopVideo(false);
         closeCamera();
         thread.quitSafely();
@@ -144,6 +392,7 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
             CameraCharacteristics c = manager.getCameraCharacteristics(cameraId);
             sensorOrientation = c.get(CameraCharacteristics.SENSOR_ORIENTATION);
             StreamConfigurationMap map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+            active = c.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
             photoSize = new Size(640, 480);
             for (Size s : map.getOutputSizes(ImageFormat.YUV_420_888)) {
                 if ((long) s.getWidth() * s.getHeight() > (long) photoSize.getWidth() * photoSize.getHeight()) photoSize = s;
@@ -199,8 +448,8 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
                                 : CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
                         s.setRepeatingRequest(r.build(), null, bg);
                         if (ready != null) ready.run();
-                        else if (!videoMode) say("Foto: " + photoSize + "  (" + FRAMES + " tomas)");
-                        else say("Video 4K 30 fps");
+                        else if (!videoMode) say("📸 " + photoSize + " · toca para enfocar");
+                        else say("🎬 4K · 30 fps");
                     } catch (Exception e) {
                         say("Error: " + e.getMessage());
                     }
@@ -214,20 +463,40 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
     }
 
     private void takePhoto() {
-        if (busy || session == null || camera == null) return;
+        counting = null;
+        if (busy || session == null || camera == null) {
+            shutter.setEnabled(true);
+            return;
+        }
         busy = true;
-        shoot.setEnabled(false);
+        shutter.setEnabled(false);
+        shutter.invalidate();
         received = 0;
-        say("No muevas el celular…");
+        say("🎯 Enfocando…");
+        focus(-1, -1, this::burst);
+    }
+
+    private void burst() {
+        if (session == null || camera == null) {
+            finishPhoto("Foto cancelada");
+            return;
+        }
+        say("✋ No muevas el celular…");
         try {
             processor = new Processor(photoSize.getWidth(), photoSize.getHeight());
+            processor.filter = FILTERS[filter];
             CaptureRequest.Builder r = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
             r.addTarget(reader.getSurface());
-            r.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
-            r.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY);
-            List<CaptureRequest> burst = new ArrayList<>();
-            for (int i = 0; i < FRAMES; i++) burst.add(r.build());
-            session.captureBurst(burst, null, bg);
+            // AF en AUTO: conserva el enfoque fijado
+            r.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO);
+            r.set(CaptureRequest.NOISE_REDUCTION_MODE, CaptureRequest.NOISE_REDUCTION_MODE_FAST);
+            r.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_HIGH_QUALITY);
+            List<CaptureRequest> shots = new ArrayList<>();
+            for (int i = 0; i < FRAMES; i++) shots.add(r.build());
+            sound.play(MediaActionSound.SHUTTER_CLICK);
+            flash.setAlpha(.8f);
+            flash.animate().alpha(0).setDuration(250);
+            session.captureBurst(shots, null, bg);
         } catch (Throwable e) {
             finishPhoto("Error: " + e);
         }
@@ -270,7 +539,8 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
 
     private void save() {
         try {
-            say("Ultraprocesando… puede tardar un rato, no cierres la app");
+            say("🪄 Haciendo magia… no cierres la app");
+            processor.merge();
             long t = System.currentTimeMillis();
             int orientation = sensorOrientation == 270 ? 8 : 6;
             // unos 27 MP de salida: un TIFF de unos 160 MB
@@ -297,7 +567,8 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
             try (OutputStream os = new BufferedOutputStream(getContentResolver().openOutputStream(tif), 1 << 20)) {
                 processor.writeTiff(os, scale, orientation);
             }
-            finishPhoto("Guardado en Pictures/UltraCam (JPG + TIFF)");
+            lastPhoto = jpg;
+            finishPhoto("🎉 ¡Lista! Toca 🖼️ para verla");
         } catch (Throwable e) {
             finishPhoto("Error al guardar: " + e);
         }
@@ -307,7 +578,19 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         processor = null;
         busy = false;
         say(message);
-        runOnUiThread(() -> shoot.setEnabled(true));
+        runOnUiThread(() -> {
+            shutter.setEnabled(true);
+            shutter.invalidate();
+            // volver al enfoque continuo
+            if (session != null && camera != null && !videoMode) {
+                try {
+                    CaptureRequest.Builder r = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+                    r.addTarget(previewSurface);
+                    r.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+                    session.setRepeatingRequest(r.build(), null, ui);
+                } catch (Exception ignored) { }
+            }
+        });
     }
 
     private void startVideo() {
@@ -335,7 +618,7 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
             recorder.prepare();
             session.close();
             recording = true;
-            shoot.setText("DETENER");
+            shutter.invalidate();
             createSession(Arrays.asList(previewSurface, recorder.getSurface()), CameraDevice.TEMPLATE_RECORD, () -> {
                 recorder.start();
                 say("● Grabando 4K");
@@ -348,7 +631,7 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
 
     private void stopVideo(boolean restart) {
         recording = false;
-        shoot.setText("GRABAR 4K");
+        shutter.invalidate();
         boolean ok = true;
         try {
             recorder.stop();
