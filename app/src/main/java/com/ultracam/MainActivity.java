@@ -68,6 +68,7 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
     private boolean enhance = true;
     private float strength = 0.6f;
     private FrameLayout holder;
+    private VideoGL gl;
     private int noiseMode = CaptureRequest.NOISE_REDUCTION_MODE_FAST;
     private Shutter shutter;
     private FocusRing ring;
@@ -253,8 +254,12 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
     }
 
     private void updateLive() {
+        if (gl != null) {
+            gl.strength = enhance ? strength : 0;
+            gl.filter = FILTERS[filter];
+        }
         if (Build.VERSION.SDK_INT >= 33) {
-            Live.apply(holder, holder.getWidth(), holder.getHeight(), enhance && !videoMode ? strength : 0);
+            Live.apply(holder, holder.getWidth(), holder.getHeight(), enhance ? strength : 0);
         } else if (enhance) {
             say("La vista en vivo necesita Android 13; la mejora sí se aplica a la foto");
         }
@@ -268,6 +273,7 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         Paint paint = new Paint();
         if (FILTERS[n] != null) paint.setColorFilter(new ColorMatrixColorFilter(FILTERS[n]));
         view.setLayerType(View.LAYER_TYPE_HARDWARE, paint);
+        if (gl != null) gl.filter = FILTERS[n];
     }
 
     private void count(int seconds) {
@@ -710,8 +716,16 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
             session.close();
             recording = true;
             shutter.invalidate();
-            createSession(Arrays.asList(previewSurface, recorder.getSurface()), CameraDevice.TEMPLATE_RECORD, () -> {
+            // con mejora o filtro, los cuadros pasan por la GPU antes de grabarse
+            Surface target = recorder.getSurface();
+            if (enhance || FILTERS[filter] != null) {
+                gl = new VideoGL(target, sensorOrientation);
+                updateLive();
+                target = gl.input;
+            }
+            createSession(Arrays.asList(previewSurface, target), CameraDevice.TEMPLATE_RECORD, () -> {
                 recorder.start();
+                if (gl != null) gl.recording = true;
                 say("● Grabando 4K");
             });
         } catch (Exception e) {
@@ -724,6 +738,10 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         recording = false;
         shutter.invalidate();
         boolean ok = true;
+        if (gl != null) {
+            gl.release();
+            gl = null;
+        }
         try {
             recorder.stop();
         } catch (Exception e) {
