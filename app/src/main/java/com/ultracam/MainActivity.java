@@ -21,6 +21,7 @@ import android.media.MediaRecorder;
 import android.net.Uri;
 import android.os.*;
 import android.provider.MediaStore;
+import android.util.Range;
 import android.util.Size;
 import android.view.*;
 import android.widget.*;
@@ -69,6 +70,8 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
     private float strength = 0.6f;
     private FrameLayout holder;
     private VideoGL gl;
+    private boolean fps60, supports60;
+    private TextView quality;
     private int noiseMode = CaptureRequest.NOISE_REDUCTION_MODE_FAST;
     private Shutter shutter;
     private FocusRing ring;
@@ -129,7 +132,21 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
             bar0.setVisibility(enhance ? View.VISIBLE : View.INVISIBLE);
             updateLive();
         });
+        quality = pill("🎞 4K · 30", 0x99000000);
+        quality.setVisibility(View.GONE);
+        quality.setOnClickListener(v -> {
+            if (recording) return;
+            if (!fps60 && !supports60) {
+                say("Tu cámara no ofrece 60 fps a esta app");
+                return;
+            }
+            fps60 = !fps60;
+            quality.setText(fps60 ? "🎞 1080p · 60" : "🎞 4K · 30");
+            closeCamera();
+            openCamera();
+        });
         tools.addView(live);
+        tools.addView(quality);
         tools.addView(bar0, new LinearLayout.LayoutParams(dp(220), -2));
         FrameLayout.LayoutParams alp = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         alp.topMargin = dp(84);
@@ -198,6 +215,7 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
             videoMode = !videoMode;
             mode.setText(videoMode ? "📷" : "🎬");
             shutter.invalidate();
+            quality.setVisibility(videoMode ? View.VISIBLE : View.GONE);
             updateLive();
             closeCamera();
             openCamera();
@@ -447,6 +465,9 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
             sensorOrientation = c.get(CameraCharacteristics.SENSOR_ORIENTATION);
             StreamConfigurationMap map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
             active = c.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+            supports60 = false;
+            for (Range<Integer> range : c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES))
+                if (range.getLower() == 60 && range.getUpper() == 60) supports60 = true;
             photoSize = new Size(640, 480);
             // el menor suavizado que permita la cámara: MINIMAL, si no OFF
             int[] modes = c.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES);
@@ -514,13 +535,15 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
                         CaptureRequest.Builder r = camera.createCaptureRequest(template);
                         r.addTarget(previewSurface);
                         if (ready != null) r.addTarget(outputs.get(1));
+                        if (videoMode && fps60)
+                            r.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, new Range<>(60, 60));
                         r.set(CaptureRequest.CONTROL_AF_MODE, videoMode
                                 ? CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
                                 : CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
                         s.setRepeatingRequest(r.build(), null, bg);
                         if (ready != null) ready.run();
                         else if (!videoMode) say("📸 " + photoSize + " · toca para enfocar");
-                        else say("🎬 4K · 30 fps");
+                        else say(fps60 ? "🎬 1080p · 60 fps" : "🎬 4K · 30 fps");
                     } catch (Exception e) {
                         say("Error: " + e.getMessage());
                     }
@@ -702,9 +725,9 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
             recorder.setVideoSource(MediaRecorder.VideoSource.SURFACE);
             recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
             recorder.setOutputFile(videoFile.getFileDescriptor());
-            recorder.setVideoSize(3840, 2160);
-            recorder.setVideoFrameRate(30);
-            recorder.setVideoEncodingBitRate(80_000_000);
+            recorder.setVideoSize(fps60 ? 1920 : 3840, fps60 ? 1080 : 2160);
+            recorder.setVideoFrameRate(fps60 ? 60 : 30);
+            recorder.setVideoEncodingBitRate(fps60 ? 40_000_000 : 80_000_000);
             recorder.setVideoEncoder(MediaRecorder.VideoEncoder.HEVC);
             if (audio) {
                 recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
@@ -719,14 +742,14 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
             // con mejora o filtro, los cuadros pasan por la GPU antes de grabarse
             Surface target = recorder.getSurface();
             if (enhance || FILTERS[filter] != null) {
-                gl = new VideoGL(target, sensorOrientation);
+                gl = new VideoGL(target, sensorOrientation, fps60 ? 1920 : 3840, fps60 ? 1080 : 2160);
                 updateLive();
                 target = gl.input;
             }
             createSession(Arrays.asList(previewSurface, target), CameraDevice.TEMPLATE_RECORD, () -> {
                 recorder.start();
                 if (gl != null) gl.recording = true;
-                say("● Grabando 4K");
+                say(fps60 ? "● Grabando 1080p 60" : "● Grabando 4K");
             });
         } catch (Exception e) {
             say("No se pudo grabar: " + e.getMessage());

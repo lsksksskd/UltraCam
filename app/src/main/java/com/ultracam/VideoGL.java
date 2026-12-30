@@ -14,7 +14,7 @@ import java.util.concurrent.TimeUnit;
 
 /** Pasa cada cuadro de la cámara por la GPU (filtro + mejora) antes de grabarlo. */
 final class VideoGL {
-    private static final int W = 3840, H = 2160;
+    private final int w, h;
     private static final String VERTEX =
             "attribute vec2 pos;\n"
             + "uniform mat4 m;\n"
@@ -34,6 +34,7 @@ final class VideoGL {
             + "uniform vec2 ex;\n"
             + "uniform vec2 ey;\n"
             + "uniform float s;\n"
+            + "uniform float px;\n"
             + "uniform mat3 color;\n"
             + "uniform vec3 shift;\n"
             + "varying vec2 uv;\n"
@@ -47,8 +48,8 @@ final class VideoGL {
             + "  vec3 c = at(uv);\n"
             + "  if (s > 0.0) {\n"
             + "    float l = lum(c);\n"
-            + "    float detail = clamp(l - around(2.0), -0.12, 0.12);\n"
-            + "    float clarity = clamp(l - around(18.0), -0.2, 0.2);\n"
+            + "    float detail = clamp(l - around(px), -0.12, 0.12);\n"
+            + "    float clarity = clamp(l - around(px * 9.0), -0.2, 0.2);\n"
             + "    float n = clamp(l + s * (1.6 * detail + 0.5 * clarity), 0.0, 1.0);\n"
             + "    n += (n * n * (3.0 - 2.0 * n) - n) * 0.25 * s;\n"
             + "    c += n - l;\n"
@@ -74,7 +75,9 @@ final class VideoGL {
     private FloatBuffer quad;
     private Exception error;
 
-    VideoGL(Surface output, int sensorOrientation) throws Exception {
+    VideoGL(Surface output, int sensorOrientation, int width, int height) throws Exception {
+        w = width;
+        h = height;
         flip = sensorOrientation == 270;
         thread.start();
         handler = new Handler(thread.getLooper());
@@ -127,7 +130,7 @@ final class VideoGL {
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
         texture = new SurfaceTexture(id[0]);
-        texture.setDefaultBufferSize(W, H);
+        texture.setDefaultBufferSize(w, h);
         texture.setOnFrameAvailableListener(t -> draw(), handler);
         input = new Surface(texture);
     }
@@ -147,7 +150,7 @@ final class VideoGL {
         texture.updateTexImage();
         if (!recording) return;
         texture.getTransformMatrix(matrix);
-        GLES20.glViewport(0, 0, W, H);
+        GLES20.glViewport(0, 0, w, h);
         GLES20.glUseProgram(program);
         int pos = GLES20.glGetAttribLocation(program, "pos");
         GLES20.glEnableVertexAttribArray(pos);
@@ -155,9 +158,10 @@ final class VideoGL {
         GLES20.glUniformMatrix4fv(uniform("m"), 1, false, matrix, 0);
         GLES20.glUniform1f(uniform("flip"), flip ? 1 : 0);
         // un píxel del video, en coordenadas de la textura (ejes girados 90 grados)
-        GLES20.glUniform2f(uniform("ex"), matrix[4] / W, matrix[5] / W);
-        GLES20.glUniform2f(uniform("ey"), matrix[0] / H, matrix[1] / H);
+        GLES20.glUniform2f(uniform("ex"), matrix[4] / w, matrix[5] / w);
+        GLES20.glUniform2f(uniform("ey"), matrix[0] / h, matrix[1] / h);
         GLES20.glUniform1f(uniform("s"), strength);
+        GLES20.glUniform1f(uniform("px"), h / 1080f);
         float[] f = filter;
         float[] color = {1, 0, 0, 0, 1, 0, 0, 0, 1};
         float[] shift = {0, 0, 0};
