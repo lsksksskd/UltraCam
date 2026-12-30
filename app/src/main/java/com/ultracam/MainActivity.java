@@ -32,7 +32,10 @@ import android.widget.*;
 import java.io.BufferedOutputStream;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Date;
+import java.util.Locale;
 import java.util.Arrays;
 import java.util.List;
 
@@ -73,7 +76,9 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
     private float strength = 0.6f;
     private FrameLayout holder;
     private VideoGL gl;
-    private boolean fps60;
+    private boolean fps60, hasFlash;
+    private int flashMode, expected = FRAMES; // 0 apagado, 1 flash, 2 Cyber-shot
+    private TextView flashButton;
     private Range<Integer> range60 = new Range<>(60, 60);
     private String info60 = "";
     private TextView quality;
@@ -146,6 +151,22 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
             closeCamera();
             openCamera();
         });
+        flashButton = pill("⚡ Flash: No", 0x99000000);
+        flashButton.setOnClickListener(v -> {
+            if (busy || recording) return;
+            if (!hasFlash) {
+                say("Esta cámara no tiene flash");
+                return;
+            }
+            flashMode = (flashMode + 1) % 3;
+            flashButton.setText(flashMode == 0 ? "⚡ Flash: No" : flashMode == 1 ? "⚡ Flash: Sí" : "📸 Cyber-shot");
+            flashButton.setBackground(round(flashMode == 0 ? 0x99000000 : 0xff0a66ff, dp(30)));
+            if (videoMode) {
+                closeCamera();
+                openCamera();
+            }
+        });
+        tools.addView(flashButton);
         tools.addView(live);
         tools.addView(quality);
         tools.addView(bar0, new LinearLayout.LayoutParams(dp(220), -2));
@@ -478,6 +499,7 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
                 fast = Arrays.toString(map.getHighSpeedVideoFpsRangesFor(new Size(1920, 1080)));
             } catch (IllegalArgumentException ignored) { }
             info60 = "Normal: " + Arrays.toString(ranges) + "\nRápida 1080p: " + fast;
+            hasFlash = Boolean.TRUE.equals(c.get(CameraCharacteristics.FLASH_INFO_AVAILABLE));
             photoSize = new Size(640, 480);
             // el menor suavizado que permita la cámara: MINIMAL, si no OFF
             int[] modes = c.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES);
@@ -545,6 +567,8 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
                         CaptureRequest.Builder r = camera.createCaptureRequest(template);
                         r.addTarget(previewSurface);
                         if (ready != null) r.addTarget(outputs.get(1));
+                        if (videoMode && flashMode != 0)
+                            r.set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH);
                         if (videoMode && fps60)
                             r.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, range60);
                         r.set(CaptureRequest.CONTROL_AF_MODE, videoMode
@@ -587,7 +611,44 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         shutter.invalidate();
         received = 0;
         say("🎯 Enfocando…");
-        focus(-1, -1, this::burst);
+        focus(-1, -1, () -> {
+            if (flashMode != 0 && hasFlash) precapture();
+            else burst();
+        });
+    }
+
+    /** Destello de medición: la cámara calcula la exposición antes del disparo con flash. */
+    private void precapture() {
+        if (session == null || camera == null) {
+            finishPhoto("Foto cancelada");
+            return;
+        }
+        try {
+            CaptureRequest.Builder r = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+            r.addTarget(previewSurface);
+            r.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO);
+            r.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH);
+            boolean[] fired = {false, false}; // ya midiendo, ya disparado
+            Runnable shoot = () -> {
+                if (fired[1]) return;
+                fired[1] = true;
+                burst();
+            };
+            session.setRepeatingRequest(r.build(), new CameraCaptureSession.CaptureCallback() {
+                @Override
+                public void onCaptureCompleted(CameraCaptureSession cs, CaptureRequest q, TotalCaptureResult result) {
+                    Integer state = result.get(CaptureResult.CONTROL_AE_STATE);
+                    if (state == null) return;
+                    if (state == CaptureResult.CONTROL_AE_STATE_PRECAPTURE) fired[0] = true;
+                    else if (fired[0]) shoot.run();
+                }
+            }, ui);
+            r.set(CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER, CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER_START);
+            session.capture(r.build(), null, ui);
+            ui.postDelayed(shoot, 2500);
+        } catch (Exception e) {
+            finishPhoto("Error del flash: " + e);
+        }
     }
 
     private void burst() {
@@ -607,8 +668,11 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
             r.set(CaptureRequest.JPEG_QUALITY, (byte) 100);
             r.set(CaptureRequest.JPEG_ORIENTATION, 0);
             r.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_HIGH_QUALITY);
+            boolean withFlash = flashMode != 0 && hasFlash;
+            if (withFlash) r.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH);
+            expected = withFlash ? 1 : FRAMES;
             List<CaptureRequest> shots = new ArrayList<>();
-            for (int i = 0; i < FRAMES; i++) shots.add(r.build());
+            for (int i = 0; i < expected; i++) shots.add(r.build());
             sound.play(MediaActionSound.SHUTTER_CLICK);
             flash.setAlpha(.8f);
             flash.animate().alpha(0).setDuration(250);
@@ -631,7 +695,7 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
             finishPhoto("Error: " + e);
             return;
         }
-        if (received == FRAMES) save();
+        if (received == expected) save();
     }
 
     private Uri newFile(Uri collection, String name, String mime, String folder) {
@@ -683,10 +747,12 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
                 }
             }
 
+            if (flashMode == 2) bmp = cyberShot(bmp, orientation);
+
             // sin filtro ni mejora se guarda tal cual la entrega la cámara
             Uri jpg = newFile(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "ULTRA_" + t + ".jpg", "image/jpeg", "Pictures");
             try (OutputStream os = getContentResolver().openOutputStream(jpg)) {
-                if (m == null && amount == 0) os.write(best);
+                if (m == null && amount == 0 && flashMode != 2) os.write(best);
                 else bmp.compress(Bitmap.CompressFormat.JPEG, 98, os);
             }
             best = null;
@@ -711,6 +777,44 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         } catch (Throwable e) {
             finishPhoto("Error al guardar: " + e);
         }
+    }
+
+    /** Acabado de compacta con flash: más contraste, blancos fríos, bordes oscuros y fecha. */
+    private Bitmap cyberShot(Bitmap src, int orientation) {
+        int w = src.getWidth(), h = src.getHeight();
+        Bitmap out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(out);
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        ColorMatrix look = new ColorMatrix();
+        look.setSaturation(1.15f);
+        look.postConcat(new ColorMatrix(new float[]{
+                1.16f, 0, 0, 0, -16,  0, 1.17f, 0, 0, -16,  0, 0, 1.21f, 0, -16,  0, 0, 0, 1, 0}));
+        paint.setColorFilter(new ColorMatrixColorFilter(look));
+        c.drawBitmap(src, 0, 0, paint);
+        src.recycle();
+
+        paint.setColorFilter(null);
+        paint.setShader(new RadialGradient(w / 2f, h / 2f, (float) Math.hypot(w, h) / 2f,
+                new int[]{0, 0, 0xb0000000}, new float[]{0, .42f, 1}, Shader.TileMode.CLAMP));
+        c.drawRect(0, 0, w, h, paint);
+        paint.setShader(null);
+
+        // la foto se guarda girada: se dibuja la fecha en la esquina de la vista vertical
+        if (orientation == 6) {
+            c.translate(0, h);
+            c.rotate(-90);
+        } else {
+            c.translate(w, 0);
+            c.rotate(90);
+        }
+        paint.setColor(0xffff8a1f);
+        paint.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
+        paint.setTextSize(h * .045f);
+        paint.setTextAlign(Paint.Align.RIGHT);
+        paint.setShadowLayer(h * .004f, 0, 0, 0xaa000000);
+        String date = new SimpleDateFormat("''yy MM dd", Locale.US).format(new Date());
+        c.drawText(date, h - h * .05f, w - h * .05f, paint);
+        return out;
     }
 
     private void finishPhoto(String message) {
