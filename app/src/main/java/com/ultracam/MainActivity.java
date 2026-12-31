@@ -762,17 +762,9 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
                 exif.saveAttributes();
             }
 
-            say("📦 Creando el TIFF gigante… no cierres la app");
-            Bitmap source = bmp;
-            int w = source.getWidth(), h = source.getHeight();
-            float scale = (float) Math.max(1, Math.sqrt(27e6 / ((double) w * h)));
-            Uri tif = newFile(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, "ULTRA_" + t + ".tif", "image/tiff", "Pictures");
-            try (OutputStream os = new BufferedOutputStream(getContentResolver().openOutputStream(tif), 1 << 20)) {
-                Processor.writeTiff(os, (y, row) -> source.getPixels(row, 0, w, 0, y, w, 1), w, h, scale, orientation);
-            }
+            bmp.recycle();
             lastPhoto = jpg;
             String message = "🎉 ¡Lista! Toca 🖼️ para verla";
-            source.recycle();
             finishPhoto(message);
         } catch (Throwable e) {
             finishPhoto("Error al guardar: " + e);
