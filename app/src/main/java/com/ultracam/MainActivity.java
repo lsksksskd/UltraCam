@@ -73,7 +73,7 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         {0.9f,0.15f,0,0,18,  0.05f,0.88f,0.05f,0,10,  0,0.1f,0.72f,0,14,  0,0,0,1,0}};
     private int filter, delay;
     private boolean enhance = true;
-    private float strength = 0.6f;
+    private float strength = 0.5f;
     private FrameLayout holder;
     private VideoGL gl;
     private boolean fps60, hasFlash;
@@ -123,7 +123,7 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         TextView live = pill("✨ Mejora: Sí", 0xff8a2bff);
         SeekBar bar0 = new SeekBar(this);
         bar0.setMax(100);
-        bar0.setProgress(60);
+        bar0.setProgress(50);
         bar0.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar sb, int value, boolean user) {
@@ -667,7 +667,7 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
             r.set(CaptureRequest.NOISE_REDUCTION_MODE, noiseMode);
             r.set(CaptureRequest.JPEG_QUALITY, (byte) 100);
             r.set(CaptureRequest.JPEG_ORIENTATION, 0);
-            r.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_HIGH_QUALITY);
+            r.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_FAST);
             boolean withFlash = flashMode != 0 && hasFlash;
             if (withFlash) r.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH);
             expected = withFlash ? 1 : FRAMES;

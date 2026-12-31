@@ -20,12 +20,12 @@ final class Live {
             + "half4 main(float2 p) {\n"
             + "  float3 c = at(p);\n"
             + "  float l = lum(c);\n"
-            + "  float detail = clamp(l - around(p, r), -0.12, 0.12);\n"
-            + "  float clarity = clamp(l - around(p, r * 9.0), -0.2, 0.2);\n"
-            + "  float n = clamp(l + s * (1.6 * detail + 0.5 * clarity), 0.0, 1.0);\n"
-            + "  n += (n * n * (3.0 - 2.0 * n) - n) * 0.25 * s;\n"
+            + "  float detail = clamp(l - around(p, r), -0.04, 0.04);\n"
+            + "  float clarity = clamp(l - around(p, r * 9.0), -0.08, 0.08);\n"
+            + "  float n = clamp(l + s * (0.55 * detail + 0.2 * clarity), 0.0, 1.0);\n"
+            + "  n += s * (0.35 * n * (1.0 - n) * (1.0 - n) - 0.12 * n * n * (1.0 - n));\n"
             + "  c += n - l;\n"
-            + "  c = float3(n) + (c - float3(n)) * (1.0 + 0.18 * s);\n"
+            + "  c = float3(n) + (c - float3(n)) * (1.0 + 0.08 * s) + float3(0.012, 0.0, -0.012) * s * n * (1.0 - n) * 4.0;\n"
             + "  return half4(half3(clamp(c, 0.0, 1.0)), 1.0);\n"
             + "}\n";
 

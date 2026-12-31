@@ -24,12 +24,15 @@ final class Enhancer {
                 float l = (luma[y * w + x] & 255) / 255f;
                 float detail = l - around(luma, w, h, x, y, r);
                 float clarity = l - around(luma, w, h, x, y, big);
-                float n = clamp(l + s * (1.6f * limit(detail, .12f) + .5f * limit(clarity, .2f)), 0, 1);
-                n += (n * n * (3 - 2 * n) - n) * .25f * s;
+                // nitidez suave y con tope bajo: sin halos ni bordes marcados
+                float n = clamp(l + s * (.55f * limit(detail, .04f) + .2f * limit(clarity, .08f)), 0, 1);
+                // sombras algo más claras y luces altas más suaves
+                n += s * (.35f * n * (1 - n) * (1 - n) - .12f * n * n * (1 - n));
                 int p = row[x], out = 0xff000000;
                 for (int shift = 16; shift >= 0; shift -= 8) {
                     float c = ((p >> shift) & 255) / 255f + (n - l);
-                    c = n + (c - n) * (1 + .18f * s);
+                    float warm = shift == 16 ? .012f : shift == 0 ? -.012f : 0;
+                    c = n + (c - n) * (1 + .08f * s) + warm * s * n * (1 - n) * 4;
                     out |= (int) (clamp(c, 0, 1) * 255 + .5f) << shift;
                 }
                 row[x] = out;
