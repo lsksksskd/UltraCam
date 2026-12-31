@@ -78,7 +78,10 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
     private VideoGL gl;
     private boolean fps60, hasFlash;
     private int flashMode, expected = FRAMES; // 0 apagado, 1 flash, 2 Cyber-shot
-    private TextView flashButton;
+    private TextView flashButton, macroButton;
+    private boolean macro;
+    private int flashEv; // compensación para que el flash no queme la foto
+    private String lens = "";
     private Range<Integer> range60 = new Range<>(60, 60);
     private String info60 = "";
     private TextView quality;
@@ -167,6 +170,16 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
             }
         });
         tools.addView(flashButton);
+        macroButton = pill("🌸 Ultra Macro: No", 0x99000000);
+        macroButton.setOnClickListener(v -> {
+            if (busy || recording || videoMode) return;
+            macro = !macro;
+            macroButton.setText(macro ? "🌸 Ultra Macro: Sí" : "🌸 Ultra Macro: No");
+            macroButton.setBackground(round(macro ? 0xff00a86b : 0x99000000, dp(30)));
+            closeCamera();
+            openCamera();
+        });
+        tools.addView(macroButton);
         tools.addView(live);
         tools.addView(quality);
         tools.addView(bar0, new LinearLayout.LayoutParams(dp(220), -2));
@@ -238,6 +251,7 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
             mode.setText(videoMode ? "📷" : "🎬");
             shutter.invalidate();
             quality.setVisibility(videoMode ? View.VISIBLE : View.GONE);
+            macroButton.setVisibility(videoMode ? View.GONE : View.VISIBLE);
             updateLive();
             closeCamera();
             openCamera();
@@ -483,7 +497,22 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
                     break;
                 }
             }
+            lens = "";
+            if (macro && !videoMode) {
+                String found = findMacroCamera(cameraId);
+                lens = found != null ? "🌸 Lente macro" : "🌸 Macro con la cámara principal";
+                if (found != null) cameraId = found;
+            }
             CameraCharacteristics c = manager.getCameraCharacteristics(cameraId);
+            if (!lens.isEmpty()) {
+                Float closest = c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE);
+                if (closest != null && closest > 0) lens += " · mínimo " + Math.round(100 / closest) + " cm";
+            }
+            flashEv = 0;
+            android.util.Rational step = c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP);
+            Range<Integer> evRange = c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE);
+            if (step != null && evRange != null && step.floatValue() > 0)
+                flashEv = evRange.clamp(Math.round(-1.3f / step.floatValue()));
             sensorOrientation = c.get(CameraCharacteristics.SENSOR_ORIENTATION);
             StreamConfigurationMap map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
             active = c.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
@@ -542,6 +571,23 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
         }
     }
 
+    /** Busca el lente macro (trasero, unos 5 MP). Xiaomi a veces no lo lista, así que se prueban más números. */
+    private String findMacroCamera(String main) {
+        for (int i = 0; i < 10; i++) {
+            String id = String.valueOf(i);
+            if (id.equals(main)) continue;
+            try {
+                CameraCharacteristics c = manager.getCameraCharacteristics(id);
+                Integer facing = c.get(CameraCharacteristics.LENS_FACING);
+                if (facing == null || facing != CameraCharacteristics.LENS_FACING_BACK) continue;
+                Size size = c.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE);
+                long pixels = (long) size.getWidth() * size.getHeight();
+                if (pixels > 4_000_000 && pixels < 6_500_000) return id;
+            } catch (Exception ignored) { }
+        }
+        return null;
+    }
+
     private void startPreview() {
         if (camera == null) return;
         List<Surface> outputs = new ArrayList<>();
@@ -576,7 +622,7 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
                                 : CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
                         s.setRepeatingRequest(r.build(), null, bg);
                         if (ready != null) ready.run();
-                        else if (!videoMode) say("📸 " + photoSize + " · toca para enfocar");
+                        else if (!videoMode) say((lens.isEmpty() ? "📸 " : lens + "\n") + photoSize + " · toca para enfocar");
                         else say(fps60 ? "🎬 1080p · 60 fps\n" + info60 : "🎬 4K · 30 fps");
                     } catch (Exception e) {
                         say("Error: " + e.getMessage());
@@ -628,6 +674,7 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
             r.addTarget(previewSurface);
             r.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO);
             r.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH);
+            r.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, flashEv);
             boolean[] fired = {false, false}; // ya midiendo, ya disparado
             Runnable shoot = () -> {
                 if (fired[1]) return;
@@ -669,7 +716,10 @@ public class MainActivity extends Activity implements TextureView.SurfaceTexture
             r.set(CaptureRequest.JPEG_ORIENTATION, 0);
             r.set(CaptureRequest.EDGE_MODE, CaptureRequest.EDGE_MODE_FAST);
             boolean withFlash = flashMode != 0 && hasFlash;
-            if (withFlash) r.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH);
+            if (withFlash) {
+                r.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH);
+                r.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, flashEv);
+            }
             expected = withFlash ? 1 : FRAMES;
             List<CaptureRequest> shots = new ArrayList<>();
             for (int i = 0; i < expected; i++) shots.add(r.build());
